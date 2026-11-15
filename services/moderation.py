@@ -1,0 +1,31 @@
+from repositories.moderation import ModerationRepository, RepositoryError
+from schemas.predict import PredictRequest
+
+
+class ModerationServiceError(Exception):
+    """Ошибка бизнес-логики модерации."""
+
+
+class ModerationService:
+    def __init__(self, repository: ModerationRepository) -> None:
+        self._repository = repository
+
+    def predict(self, listing: PredictRequest) -> bool:
+        has_violation = self._has_violation(listing)
+        try:
+            self._repository.save_decision(
+                item_id=listing.item_id,
+                seller_id=listing.seller_id,
+                has_violation=has_violation,
+            )
+        except RepositoryError as exc:
+            raise ModerationServiceError("Failed to save moderation decision") from exc
+        return has_violation
+
+    @staticmethod
+    def _has_violation(listing: PredictRequest) -> bool:
+        # Подтверждённый продавец публикует без нарушений.
+        # Неподтверждённый — без нарушений только при наличии изображений.
+        if listing.is_verified_seller:
+            return False
+        return listing.images_qty == 0
