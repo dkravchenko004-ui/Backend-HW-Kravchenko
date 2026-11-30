@@ -1,3 +1,4 @@
+from repositories.items import ItemRepository
 from repositories.moderation import ModerationRepository, RepositoryError
 from schemas.predict import PredictRequest
 
@@ -6,9 +7,18 @@ class ModerationServiceError(Exception):
     """Ошибка бизнес-логики модерации."""
 
 
+class ItemNotFoundError(Exception):
+    """Объявление не найдено."""
+
+
 class ModerationService:
-    def __init__(self, repository: ModerationRepository) -> None:
+    def __init__(
+        self,
+        repository: ModerationRepository,
+        items: ItemRepository | None = None,
+    ) -> None:
         self._repository = repository
+        self._items = items or ItemRepository()
 
     def predict(self, listing: PredictRequest) -> bool:
         has_violation = self._has_violation(listing)
@@ -21,6 +31,15 @@ class ModerationService:
         except RepositoryError as exc:
             raise ModerationServiceError("Failed to save moderation decision") from exc
         return has_violation
+
+    async def simple_predict(self, item_id: int) -> bool:
+        try:
+            row = await self._items.get_for_prediction(item_id)
+        except RepositoryError as exc:
+            raise ModerationServiceError("Failed to load item") from exc
+        if row is None:
+            raise ItemNotFoundError(f"Item {item_id} not found")
+        return self.predict(PredictRequest(**row))
 
     @staticmethod
     def _has_violation(listing: PredictRequest) -> bool:
