@@ -43,8 +43,13 @@ class ModerationService:
 
     @staticmethod
     def _has_violation(listing: PredictRequest) -> bool:
-        # Подтверждённый продавец публикует без нарушений.
-        # Неподтверждённый — без нарушений только при наличии изображений.
-        if listing.is_verified_seller:
-            return False
-        return listing.images_qty == 0
+        return has_violation(listing)
+
+
+def has_violation(listing: PredictRequest) -> bool:
+    """Правило модерации. Его же использует фоновый воркер."""
+    # Подтверждённый продавец публикует без нарушений.
+    # Неподтверждённый — без нарушений только при наличии изображений.
+    if listing.is_verified_seller:
+        return False
+    return listing.images_qty == 0

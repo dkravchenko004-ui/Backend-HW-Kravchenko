@@ -36,7 +36,11 @@ class ItemRepository:
             raise RepositoryError("Failed to create item") from exc
         return ItemModel(**dict(row))
 
-    async def get_for_prediction(self, item_id: int) -> dict | None:
+    async def get_for_prediction(
+        self, item_id: int, connection: asyncpg.Connection | None = None
+    ) -> dict | None:
+        """Объявление вместе с продавцом. Можно передать соединение, чтобы
+        выполнить запрос внутри уже открытой транзакции."""
         query = """
             SELECT
                 u.id AS seller_id,
@@ -51,8 +55,11 @@ class ItemRepository:
             WHERE i.id = $1::INTEGER
         """
         try:
-            async with get_pg_connection() as connection:
+            if connection is not None:
                 row = await connection.fetchrow(query, item_id)
+            else:
+                async with get_pg_connection() as own_connection:
+                    row = await own_connection.fetchrow(query, item_id)
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
             raise RepositoryError("Failed to get item for prediction") from exc
         return dict(row) if row else None
