@@ -5,7 +5,7 @@ from repositories.items import ItemRepository
 from repositories.moderation import RepositoryError
 from repositories.moderation_results import DB_ERRORS, ModerationResultRepository
 from repositories.outbox import OutboxRepository
-from services.moderation import ItemNotFoundError, ModerationServiceError
+from services.moderation import ItemClosedError, ItemNotFoundError, ModerationServiceError
 
 
 class TaskNotFoundError(Exception):
@@ -33,9 +33,15 @@ class AsyncModerationService:
         try:
             async with get_pg_connection() as connection:
                 async with connection.transaction():
-                    item = await self._items.get_for_prediction(item_id, connection=connection)
+                    # Блокировка до конца транзакции: закрытие не вклинится
+                    # между проверкой is_closed и вставкой задачи.
+                    item = await self._items.get_for_prediction(
+                        item_id, connection=connection, for_update=True
+                    )
                     if item is None:
                         raise ItemNotFoundError(f"Item {item_id} not found")
+                    if item["is_closed"]:
+                        raise ItemClosedError(f"Item {item_id} is closed")
 
                     task = await self._results.create_pending(connection, item_id)
                     await self._outbox.insert(

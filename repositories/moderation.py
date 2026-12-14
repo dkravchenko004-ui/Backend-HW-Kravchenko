@@ -27,3 +27,6 @@ class ModerationRepository:
 
     def get_decision(self, item_id: int) -> StoredDecision | None:
         return self._decisions.get(item_id)
+
+    def delete_decision(self, item_id: int) -> None:
+        self._decisions.pop(item_id, None)

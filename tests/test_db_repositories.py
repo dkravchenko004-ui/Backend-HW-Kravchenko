@@ -77,6 +77,7 @@ async def test_get_for_prediction_joins_seller(create_item, item_repository):
         "description": item.description,
         "category": item.category,
         "images_qty": 4,
+        "is_closed": False,
     }
 
 

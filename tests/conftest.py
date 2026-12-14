@@ -16,6 +16,16 @@ from tests.db_helpers import fetch_outbox_event
 
 
 @pytest.fixture(autouse=True)
+def instant_model(monkeypatch):
+    """В тестах модель не ждёт 0.1–6 секунд."""
+
+    async def instant() -> None:
+        return None
+
+    monkeypatch.setattr("services.moderation.pause_for_model", instant)
+
+
+@pytest.fixture(autouse=True)
 def logs_dir(tmp_path, monkeypatch):
     """Фоновые задачи пишут логи во временную папку, а не в logs/ проекта."""
     path = tmp_path / "logs"

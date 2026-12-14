@@ -37,11 +37,18 @@ class ItemRepository:
         return ItemModel(**dict(row))
 
     async def get_for_prediction(
-        self, item_id: int, connection: asyncpg.Connection | None = None
+        self,
+        item_id: int,
+        connection: asyncpg.Connection | None = None,
+        for_update: bool = False,
     ) -> dict | None:
         """Объявление вместе с продавцом. Можно передать соединение, чтобы
-        выполнить запрос внутри уже открытой транзакции."""
-        query = """
+        выполнить запрос внутри уже открытой транзакции.
+
+        for_update блокирует строку объявления до конца этой транзакции.
+        """
+        locking = "\n            FOR UPDATE OF i" if for_update else ""
+        query = f"""
             SELECT
                 u.id AS seller_id,
                 u.is_verified AS is_verified_seller,
@@ -49,10 +56,11 @@ class ItemRepository:
                 i.name,
                 i.description,
                 i.category,
-                i.images_qty
+                i.images_qty,
+                i.is_closed
             FROM items AS i
             JOIN users AS u ON u.id = i.seller_id
-            WHERE i.id = $1::INTEGER
+            WHERE i.id = $1::INTEGER{locking}
         """
         try:
             if connection is not None:
@@ -63,3 +71,12 @@ class ItemRepository:
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
             raise RepositoryError("Failed to get item for prediction") from exc
         return dict(row) if row else None
+
+    async def mark_closed(self, connection: asyncpg.Connection, item_id: int) -> bool:
+        query = """
+            UPDATE items
+            SET is_closed = TRUE
+            WHERE id = $1::INTEGER
+            RETURNING id
+        """
+        return await connection.fetchrow(query, item_id) is not None

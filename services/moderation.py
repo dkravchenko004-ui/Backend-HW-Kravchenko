@@ -1,3 +1,6 @@
+import asyncio
+import random
+
 from repositories.items import ItemRepository
 from repositories.moderation import ModerationRepository, RepositoryError
 from schemas.predict import PredictRequest
@@ -9,6 +12,10 @@ class ModerationServiceError(Exception):
 
 class ItemNotFoundError(Exception):
     """Объявление не найдено."""
+
+
+class ItemClosedError(Exception):
+    """Объявление закрыто, новую модерацию не ставим."""
 
 
 class ModerationService:
@@ -44,6 +51,15 @@ class ModerationService:
     @staticmethod
     def _has_violation(listing: PredictRequest) -> bool:
         return has_violation(listing)
+
+
+def model_delay_seconds() -> float:
+    return random.uniform(0.1, 6)
+
+
+async def pause_for_model() -> None:
+    """Случайная пауза модели, чтобы повторное чтение из кэша было заметно быстрее."""
+    await asyncio.sleep(model_delay_seconds())
 
 
 def has_violation(listing: PredictRequest) -> bool:

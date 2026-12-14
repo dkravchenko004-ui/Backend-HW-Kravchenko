@@ -58,6 +58,14 @@ pgmigrate -d db -t latest migrate
 
 Посмотреть применённые миграции: `pgmigrate -d db info`.
 
+## Кэш результатов
+
+Сохранённый результат задачи читается из Redis, ключ `prediction:{task_id}`. Если ключа нет, сервис берёт строку из PostgreSQL и кладёт её в кэш на 10 минут. Когда воркер записывает результат или объявление закрывают через `POST /close?item_id=1`, ключ удаляется сразу, не дожидаясь TTL. Вместе с удалением меняется версия ключа: ответ, прочитанный из базы до инвалидации, в Redis уже не записывается. Если Redis недоступен, чтение идёт в БД.
+
+```powershell
+docker compose up -d --wait redis
+```
+
 ## Предсказание по id объявления
 
 `POST /simple_predict?item_id=1`
@@ -76,6 +84,8 @@ pgmigrate -d db -t latest migrate
 2. Отдельный процесс `jobs.outbox_relay` забирает неотправленные строки из outbox и публикует их в топик `moderation.requests`.
 3. Отдельный процесс `jobs.moderation_worker` читает топик, делает то же предсказание, что `/simple_predict`, и сохраняет результат.
 4. `GET /moderation_result/{task_id}` возвращает `{task_id, status, is_violation, error_message}`.
+
+Закрытое объявление повторно в очередь не ставится: `POST /async_predict` отвечает **409**. Создание задачи и закрытие блокируют одну и ту же строку, поэтому при одновременных запросах новая задача не остаётся.
 
 Старые ручки `/predict` и `/simple_predict` работают как раньше.
 
@@ -152,12 +162,17 @@ python -m jobs.moderation_worker
 pytest
 ```
 
-Тесты с пометкой `integration` работают с PostgreSQL. Kafka в тестах не нужна: producer и consumer подменяются. Данные создаются фикстурами и удаляются после каждого теста, поэтому прогон можно повторять. Если БД недоступна, эти тесты пропускаются.
+Тесты с пометкой `integration` работают с PostgreSQL и Redis. Юнит-тесты кэша библиотеку не вызывают: хранилище подменяется. Kafka в тестах не нужна: producer и consumer подменяются. Данные создаются фикстурами и удаляются после каждого теста, поэтому прогон можно повторять. Если БД недоступна, интеграционные тесты пропускаются.
+
+```powershell
+pytest -m "not integration"
+pytest -m integration
+```
 
 ## Структура
 
 - `main.py` — приложение и обработка ошибок валидации
-- `routers/predict.py` — `/predict`, `/simple_predict`, `/async_predict`, `/moderation_result/{task_id}`
+- `routers/predict.py` — `/predict`, `/simple_predict`, `/async_predict`, `/close`, `/moderation_result/{task_id}`
 - `services/moderation.py` — правило проверки
 - `services/async_moderation.py` — постановка задачи в outbox
 - `services/audit.py` — запись в `logs/predictions.jsonl`
@@ -166,7 +181,8 @@ pytest
 - `jobs/moderation_monitor.py` — мониторинг по расписанию
 - `jobs/outbox_cleanup.py` — чистка старых строк outbox
 - `repositories/` — Postgres: объявления, задачи, outbox
-- `clients/postgres.py`, `clients/kafka.py` — подключения
+- `clients/postgres.py`, `clients/kafka.py`, `clients/redis.py` — подключения
+- `repositories/prediction_cache.py` — чтение, запись и удаление результата в Redis
 - `db/` — миграции pgmigrate
-- `docker-compose.yml` — PostgreSQL и Redpanda
+- `docker-compose.yml` — PostgreSQL, Redis и Redpanda
 - `tests/` — тесты правила, HTTP API, outbox, воркера и мониторинга

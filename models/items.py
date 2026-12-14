@@ -9,3 +9,4 @@ class ItemModel:
     description: str
     category: int
     images_qty: int
+    is_closed: bool = False

@@ -2,7 +2,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query
 
-from dependencies import get_async_moderation_service, get_moderation_service
+import services.moderation as moderation_rules
+from dependencies import get_async_moderation_service, get_listing_service, get_moderation_service
 from schemas.predict import (
     AsyncPredictRequest,
     AsyncPredictResponse,
@@ -10,8 +11,9 @@ from schemas.predict import (
     PredictRequest,
 )
 from services.async_moderation import AsyncModerationService, TaskNotFoundError
+from services.listings import ListingService
 from services.audit import write_prediction_audit
-from services.moderation import ItemNotFoundError, ModerationService, ModerationServiceError
+from services.moderation import ItemClosedError, ItemNotFoundError, ModerationService, ModerationServiceError
 
 router = APIRouter(tags=["predict"])
 
@@ -26,6 +28,7 @@ async def predict(
     background_tasks: BackgroundTasks,
     service: ModerationService = Depends(get_moderation_service),
 ) -> bool:
+    await moderation_rules.pause_for_model()
     try:
         result = service.predict(listing)
     except ModerationServiceError as exc:
@@ -44,6 +47,7 @@ async def simple_predict(
     background_tasks: BackgroundTasks,
     service: ModerationService = Depends(get_moderation_service),
 ) -> bool:
+    await moderation_rules.pause_for_model()
     try:
         result = await service.simple_predict(item_id)
     except ItemNotFoundError as exc:
@@ -67,9 +71,26 @@ async def async_predict(
         task = await service.create_task(body.item_id)
     except ItemNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Item not found") from exc
+    except ItemClosedError as exc:
+        raise HTTPException(status_code=409, detail="Item is closed") from exc
     except ModerationServiceError as exc:
         raise HTTPException(status_code=500, detail="Internal moderation error") from exc
     return AsyncPredictResponse(task_id=task.id, status=task.status)
+
+
+@router.post(
+    "/close",
+    summary="Закрыть объявление и удалить результаты его предсказаний",
+)
+async def close_item(
+    item_id: Annotated[int, Query(gt=0, description="Идентификатор объявления")],
+    service: ListingService = Depends(get_listing_service),
+) -> dict:
+    try:
+        await service.close(item_id)
+    except ItemNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Item not found") from exc
+    return {"item_id": item_id, "is_closed": True}
 
 
 @router.get(

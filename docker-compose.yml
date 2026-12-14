@@ -44,6 +44,20 @@ services:
       timeout: 5s
       retries: 20
 
+  redis:
+    image: redis:latest
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: ["redis-server", "--databases", "1", "--port", "6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
   redpanda-console:
     image: redpandadata/console:v2.7.2
     depends_on:
@@ -57,3 +71,4 @@ services:
 volumes:
   pg_data:
   redpanda_data:
+  redis_data:

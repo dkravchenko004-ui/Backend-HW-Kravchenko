@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5435/hw")
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:9092")
 MODERATION_TOPIC = os.getenv("MODERATION_TOPIC", "moderation.requests")

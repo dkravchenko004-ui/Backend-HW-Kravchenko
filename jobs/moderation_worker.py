@@ -23,6 +23,7 @@ from uuid import UUID
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, ConsumerRecord, TopicPartition
 from aiokafka.errors import KafkaError
 
+import services.moderation as moderation_rules
 import settings
 from clients.kafka import get_kafka_consumer, get_kafka_producer
 from clients.postgres import get_pg_connection
@@ -31,7 +32,6 @@ from repositories.moderation import RepositoryError
 from repositories.moderation_results import DB_ERRORS, ModerationResultRepository
 from repositories.outbox import ProcessedEventRepository
 from schemas.predict import PredictRequest
-from services.moderation import has_violation
 
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_S = 0.5
@@ -100,7 +100,8 @@ def extract_task_id(raw: bytes | None) -> int | None:
 
 async def run_prediction(item: dict[str, Any]) -> bool:
     """Предсказание. Сейчас это то же правило, что у /simple_predict; здесь появится ML-модель."""
-    return has_violation(PredictRequest(**item))
+    await moderation_rules.pause_for_model()
+    return moderation_rules.has_violation(PredictRequest(**item))
 
 
 async def handle_event(event: ModerationEvent) -> bool:
@@ -129,6 +130,7 @@ async def handle_event(event: ModerationEvent) -> bool:
         raise TemporaryModerationError(f"Database error: {exc!r}") from exc
 
     logger.info("Задача %s выполнена: is_violation=%s", event.task_id, is_violation)
+    await results.forget(event.task_id)
     return True
 
 
@@ -200,6 +202,7 @@ async def mark_task_failed(task_id: int, error_message: str) -> None:
     try:
         async with get_pg_connection() as connection:
             await results.mark_failed(connection, task_id, error_message)
+        await results.forget(task_id)
     except DB_ERRORS:
         # Сообщение уже в DLQ, задачу покажет мониторинг как застрявшую в pending.
         logger.exception("Не удалось пометить задачу %s как failed", task_id)
