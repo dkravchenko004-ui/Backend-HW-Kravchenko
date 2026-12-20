@@ -5,6 +5,7 @@ from repositories.items import ItemRepository
 from repositories.moderation import RepositoryError
 from repositories.moderation_results import DB_ERRORS, ModerationResultRepository
 from repositories.outbox import OutboxRepository
+from observability.trace import get_trace_id
 from services.moderation import ItemClosedError, ItemNotFoundError, ModerationServiceError
 
 
@@ -54,6 +55,7 @@ class AsyncModerationService:
                             "item_id": item_id,
                             "created_at": task.created_at.isoformat(),
                         },
+                        trace_id=get_trace_id() or None,
                     )
         except (RepositoryError, *DB_ERRORS) as exc:
             raise ModerationServiceError("Failed to create moderation task") from exc

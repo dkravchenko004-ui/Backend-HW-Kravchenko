@@ -1,6 +1,15 @@
+import logging
+
 from redis.exceptions import RedisError
 
 from clients.redis import get_redis
+from observability.metrics import CACHE_REQUESTS
+
+logger = logging.getLogger("prediction_cache")
+
+
+class CacheUnavailable(Exception):
+    """Redis не ответил. Вызывающий код идёт в PostgreSQL."""
 
 
 class PredictionCache:
@@ -27,20 +36,25 @@ class PredictionCache:
     async def get(self, key: str) -> str | None:
         try:
             return await self._redis().get(key)
-        except RedisError:
-            return None
+        except (RedisError, OSError, ConnectionError) as exc:
+            logger.warning("Redis недоступен при чтении %s: %r", key, exc)
+            CACHE_REQUESTS.labels("error").inc()
+            raise CacheUnavailable from exc
 
     async def set(self, key: str, value: str, ttl: int = TTL_SECONDS) -> None:
         try:
             await self._redis().set(key, value, ex=ttl)
-        except RedisError:
-            return None
+        except (RedisError, OSError, ConnectionError) as exc:
+            logger.warning("Redis недоступен при записи %s: %r", key, exc)
+            CACHE_REQUESTS.labels("error").inc()
 
     async def revision(self, key: str) -> str | None:
         """Номер версии до чтения базы. None — Redis недоступен, кэш не заполняем."""
         try:
             value = await self._redis().get(_revision_key(key))
-        except RedisError:
+        except (RedisError, OSError, ConnectionError) as exc:
+            logger.warning("Redis недоступен при чтении версии %s: %r", key, exc)
+            CACHE_REQUESTS.labels("error").inc()
             return None
         return "0" if value is None else str(value)
 
@@ -56,7 +70,9 @@ class PredictionCache:
                 value,
                 str(ttl),
             )
-        except RedisError:
+        except (RedisError, OSError, ConnectionError) as exc:
+            logger.warning("Redis недоступен при записи %s: %r", key, exc)
+            CACHE_REQUESTS.labels("error").inc()
             return False
         return bool(wrote)
 
@@ -70,8 +86,9 @@ class PredictionCache:
                 key,
                 str(self.REVISION_TTL_SECONDS),
             )
-        except RedisError:
-            return None
+        except (RedisError, OSError, ConnectionError) as exc:
+            logger.warning("Redis недоступен при удалении %s: %r", key, exc)
+            CACHE_REQUESTS.labels("error").inc()
 
 
 def _revision_key(key: str) -> str:
@@ -99,3 +116,7 @@ return 0
 
 def prediction_key(task_id: int) -> str:
     return f"prediction:{task_id}"
+
+
+def simple_predict_key(item_id: int) -> str:
+    return f"simple_predict:{item_id}"

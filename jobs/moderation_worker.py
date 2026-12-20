@@ -25,8 +25,16 @@ from aiokafka.errors import KafkaError
 
 import services.moderation as moderation_rules
 import settings
+from observability.trace import set_trace_id, setup_json_logging, trace_id_var
+from observability.metrics import (
+    MODERATION_DLQ,
+    MODERATION_E2E,
+    MODERATION_MESSAGES,
+    MODERATION_RETRIES,
+)
+from services.moderation import ModelError, ModelTimeoutError, predict_with_timeout
 from clients.kafka import get_kafka_consumer, get_kafka_producer
-from clients.postgres import get_pg_connection
+from clients.postgres import PoolAcquireTimeout, get_pg_connection
 from repositories.items import ItemRepository
 from repositories.moderation import RepositoryError
 from repositories.moderation_results import DB_ERRORS, ModerationResultRepository
@@ -68,6 +76,7 @@ class ModerationEvent:
     event_id: UUID
     task_id: int
     item_id: int
+    created_at: datetime | None = None
 
 
 def _positive_int(data: dict[str, Any], field: str) -> int:
@@ -84,9 +93,22 @@ def parse_event(raw: bytes | None) -> ModerationEvent:
             event_id=UUID(str(data["event_id"])),
             task_id=_positive_int(data, "task_id"),
             item_id=_positive_int(data, "item_id"),
+            created_at=_parse_created_at(data.get("created_at")),
         )
     except (AttributeError, UnicodeDecodeError, json.JSONDecodeError, TypeError, KeyError, ValueError) as exc:
         raise PermanentModerationError(f"Invalid message: {exc!r}") from exc
+
+
+def _parse_created_at(raw: object) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def extract_task_id(raw: bytes | None) -> int | None:
@@ -100,13 +122,30 @@ def extract_task_id(raw: bytes | None) -> int | None:
 
 async def run_prediction(item: dict[str, Any]) -> bool:
     """Предсказание. Сейчас это то же правило, что у /simple_predict; здесь появится ML-модель."""
-    await moderation_rules.pause_for_model()
-    return moderation_rules.has_violation(PredictRequest(**item))
+    try:
+        return await predict_with_timeout(PredictRequest(**item))
+    except ModelTimeoutError as exc:
+        raise TemporaryModerationError("Model timeout") from exc
+    except ModelError as exc:
+        raise TemporaryModerationError("Model failed") from exc
 
 
 async def handle_event(event: ModerationEvent) -> bool:
-    """Обрабатывает событие. Возвращает False, если это дубль и предсказание пропущено."""
+    """Обрабатывает событие. Возвращает False, если это дубль и предсказание пропущено.
+
+    Соединение с БД не держим, пока думает модель: пул нужен только на время запросов.
+    """
     try:
+        if await processed_events.already_processed(event.event_id):
+            logger.info("Дубль event_id=%s (task_id=%s), пропускаем", event.event_id, event.task_id)
+            return False
+
+        item = await items.get_for_prediction(event.item_id)
+        if item is None:
+            raise PermanentModerationError(f"Item {event.item_id} not found")
+
+        is_violation = await run_prediction(item)
+
         async with get_pg_connection() as connection:
             async with connection.transaction():
                 # Дубль: event_id уже есть. Конкурентная копия ждёт на этой вставке,
@@ -114,22 +153,14 @@ async def handle_event(event: ModerationEvent) -> bool:
                 if not await processed_events.mark_processed(connection, event.event_id):
                     logger.info("Дубль event_id=%s (task_id=%s), пропускаем", event.event_id, event.task_id)
                     return False
-
-                item = await items.get_for_prediction(event.item_id, connection=connection)
-                if item is None:
-                    raise PermanentModerationError(f"Item {event.item_id} not found")
-
-                try:
-                    is_violation = await run_prediction(item)
-                except asyncio.TimeoutError as exc:
-                    raise TemporaryModerationError("Model timeout") from exc
-
                 if not await results.mark_completed(connection, event.task_id, is_violation):
                     raise PermanentModerationError(f"Task {event.task_id} not found")
-    except (RepositoryError, *DB_ERRORS) as exc:
+    except (PoolAcquireTimeout, RepositoryError, *DB_ERRORS) as exc:
         raise TemporaryModerationError(f"Database error: {exc!r}") from exc
 
     logger.info("Задача %s выполнена: is_violation=%s", event.task_id, is_violation)
+    if event.created_at is not None:
+        MODERATION_E2E.observe((datetime.now(timezone.utc) - event.created_at).total_seconds())
     await results.forget(event.task_id)
     return True
 
@@ -156,6 +187,7 @@ async def handle_with_retry(event: ModerationEvent, max_attempts: int = MAX_ATTE
         except TemporaryModerationError as error:
             if attempt == max_attempts:
                 raise ModerationFailed(error, attempt) from error
+            MODERATION_RETRIES.inc()
             delay = backoff_delay(attempt)
             logger.warning(
                 "Попытка %s/%s для task_id=%s не удалась (%s), повтор через %.2f с",
@@ -203,7 +235,7 @@ async def mark_task_failed(task_id: int, error_message: str) -> None:
         async with get_pg_connection() as connection:
             await results.mark_failed(connection, task_id, error_message)
         await results.forget(task_id)
-    except DB_ERRORS:
+    except (PoolAcquireTimeout, *DB_ERRORS):
         # Сообщение уже в DLQ, задачу покажет мониторинг как застрявшую в pending.
         logger.exception("Не удалось пометить задачу %s как failed", task_id)
 
@@ -214,6 +246,26 @@ async def process_message(
     msg: ConsumerRecord,
 ) -> None:
     key = msg.key.decode("utf-8", errors="replace") if msg.key else None
+    token = set_trace_id(_trace_id_from_message(msg))
+    try:
+        await _process_message(consumer, producer, msg, key)
+    finally:
+        trace_id_var.reset(token)
+
+
+def _trace_id_from_message(msg: ConsumerRecord) -> str:
+    for name, value in getattr(msg, "headers", None) or []:
+        if name == "trace_id" and value:
+            return value.decode("utf-8")
+    return ""
+
+
+async def _process_message(
+    consumer: AIOKafkaConsumer,
+    producer: AIOKafkaProducer,
+    msg: ConsumerRecord,
+    key: str | None,
+) -> None:
     logger.info("Получено сообщение: partition=%s offset=%s key=%s", msg.partition, msg.offset, key)
 
     try:
@@ -221,11 +273,14 @@ async def process_message(
             event = parse_event(msg.value)
         except PermanentModerationError as error:
             raise ModerationFailed(error, 1) from error
-        await handle_with_retry(event)
+        completed = await handle_with_retry(event)
+        MODERATION_MESSAGES.labels("completed" if completed else "duplicate").inc()
     except ModerationFailed as failure:
+        MODERATION_MESSAGES.labels("failed").inc()
         logger.error("Сообщение offset=%s уходит в DLQ: %s (попыток: %s)", msg.offset, failure, failure.attempts)
         # Если DLQ недоступна, исключение пробросится и offset не закоммитится.
         await send_to_dlq(producer, msg, failure.error, failure.attempts)
+        MODERATION_DLQ.inc()
         task_id = extract_task_id(msg.value)
         if task_id is not None:
             await mark_task_failed(task_id, str(failure))
@@ -282,6 +337,9 @@ async def consume_until_stop(
 
 
 async def run_worker(stop_event: asyncio.Event | None = None) -> None:
+    from prometheus_client import start_http_server
+
+    start_http_server(settings.WORKER_METRICS_PORT)
     if stop_event is None:
         stop_event = asyncio.Event()
         install_stop_signals(stop_event)
@@ -311,7 +369,7 @@ async def run_worker(stop_event: asyncio.Event | None = None) -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
+    setup_json_logging("moderation_worker.jsonl")
     try:
         asyncio.run(run_worker())
     except KeyboardInterrupt:

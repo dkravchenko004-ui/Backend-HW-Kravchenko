@@ -1,0 +1,23 @@
+groups:
+  - name: simple_predict
+    rules:
+      - alert: SimplePredictErrorBudgetBurn
+        # SLO доступности 99%. Бюджет ошибок 1%. Burn rate 14.4 значит доля 5xx выше 14.4%.
+        # Алерт горит, только если это видно и на часе, и на пяти минутах.
+        expr: |
+          (
+            sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict",status=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict"}[1h]))
+          ) > (14.4 * 0.01)
+          and
+          (
+            sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict",status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{job="api",method="POST",path="/simple_predict"}[5m]))
+          ) > (14.4 * 0.01)
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "Бюджет ошибок /simple_predict сгорает слишком быстро"

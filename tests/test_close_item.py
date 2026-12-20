@@ -3,11 +3,12 @@ import asyncio
 import pytest
 
 from clients.postgres import get_pg_connection
+from clients.redis import get_redis
 from dependencies import get_moderation_service
 from models.moderation_results import TaskStatus
 from repositories.items import ItemRepository
 from repositories.moderation_results import ModerationResultRepository, _dump
-from repositories.prediction_cache import PredictionCache, prediction_key
+from repositories.prediction_cache import PredictionCache, prediction_key, simple_predict_key
 from services.async_moderation import AsyncModerationService
 from services.listings import ListingService
 from services.moderation import ItemClosedError
@@ -69,12 +70,25 @@ async def test_cached_result_survives_db_delete_until_invalidated(create_task):
 
 @pytest.mark.integration
 @pytest.mark.anyio
+async def test_cached_result_gets_ttl_in_redis(create_task):
+    task, _item, _event = await create_task()
+    repository = ModerationResultRepository()
+    await repository.forget(task.id)
+
+    await repository.get(task.id)
+
+    ttl = await get_redis().ttl(prediction_key(task.id))
+    assert 0 < ttl <= PredictionCache.TTL_SECONDS
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
 async def test_stale_read_is_not_written_back_after_close(async_client, create_task):
     task, item, _event = await create_task()
     repository = ModerationResultRepository()
     key = prediction_key(task.id)
     revision = await repository._cache.revision(key)
-    stale = await repository._fetch(task.id)
+    stale = await repository._storage.get(task.id)
 
     response = await async_client.post("/close", params={"item_id": item.id})
 
@@ -92,7 +106,7 @@ async def test_stale_pending_is_not_written_back_after_fail(create_task):
     repository = ModerationResultRepository()
     key = prediction_key(task.id)
     revision = await repository._cache.revision(key)
-    stale = await repository._fetch(task.id)
+    stale = await repository._storage.get(task.id)
 
     async with get_pg_connection() as connection:
         await repository.mark_failed(connection, task.id, "model error")
@@ -216,3 +230,54 @@ async def test_task_creation_waits_for_close_and_then_rejects(create_item, monke
     await asyncio.wait_for(closing, timeout=5)
     with pytest.raises(ItemClosedError):
         await asyncio.wait_for(creating, timeout=5)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_close_during_simple_predict_does_not_restore_cache(
+    async_client, create_item, monkeypatch
+):
+    item = await create_item()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_model():
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr("services.moderation.pause_for_model", hold_model)
+    params = {"item_id": item.id}
+    prediction = asyncio.create_task(async_client.post("/simple_predict", params=params))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        closed = await async_client.post("/close", params=params)
+    finally:
+        release.set()
+        response = await asyncio.wait_for(prediction, timeout=3)
+
+    assert closed.status_code == 200
+    assert response.status_code == 200
+    assert await get_redis().get(simple_predict_key(item.id)) is None
+    assert get_moderation_service()._repository.get_decision(item.id) is None
+    assert (await async_client.post("/simple_predict", params=params)).status_code == 409
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_simple_predict_uses_cache_and_close_invalidates_it(
+    async_client, create_item, monkeypatch
+):
+    item = await create_item(is_verified=True)
+    params = {"item_id": item.id}
+    key = simple_predict_key(item.id)
+    first = await async_client.post("/simple_predict", params=params)
+    assert first.json() is False
+    assert 0 < await get_redis().ttl(key) <= PredictionCache.TTL_SECONDS
+
+    async def unexpected_model_call():
+        pytest.fail("Повторный запрос должен читать Redis")
+
+    monkeypatch.setattr("services.moderation.pause_for_model", unexpected_model_call)
+    assert (await async_client.post("/simple_predict", params=params)).json() is False
+    assert (await async_client.post("/close", params=params)).status_code == 200
+    assert await get_redis().get(key) is None

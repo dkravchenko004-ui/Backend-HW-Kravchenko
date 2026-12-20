@@ -6,3 +6,4 @@ psycopg2-binary
 yandex-pgmigrate
 aiokafka
 redis
+prometheus-client

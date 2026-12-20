@@ -22,7 +22,9 @@ def _model(task_id: int = 5) -> ModerationResultModel:
     )
 
 
-def test_model_delay_stays_between_100ms_and_6s():
+def test_model_delay_stays_between_100ms_and_6s(monkeypatch):
+    monkeypatch.setattr("settings.MODEL_DELAY_MIN_S", 0.1)
+    monkeypatch.setattr("settings.MODEL_DELAY_MAX_S", 6)
     for _ in range(30):
         delay = model_delay_seconds()
         assert 0.1 <= delay <= 6
@@ -65,13 +67,13 @@ async def test_repository_returns_cached_result_without_db():
         }
     )
     repository = ModerationResultRepository(cache=cache)
-    repository._fetch = AsyncMock()
+    repository._storage.get = AsyncMock()
 
     model = await repository.get(5)
 
     assert model == _model()
     cache.get.assert_awaited_once_with("prediction:5")
-    repository._fetch.assert_not_awaited()
+    repository._storage.get.assert_not_awaited()
     cache.revision.assert_not_awaited()
     cache.set_if_current.assert_not_awaited()
 
@@ -88,7 +90,7 @@ async def test_repository_miss_reads_db_and_fills_cache():
         cache.set_if_current.assert_not_awaited()
         return _model(task_id)
 
-    repository._fetch = fetch
+    repository._storage.get = fetch
 
     assert await repository.get(5) == _model()
 
@@ -97,3 +99,13 @@ async def test_repository_miss_reads_db_and_fills_cache():
     assert key == prediction_key(5)
     assert revision == "0"
     assert json.loads(raw)["is_violation"] is True
+
+
+@pytest.mark.anyio
+async def test_repository_forget_invalidates_cached_result():
+    cache = AsyncMock()
+    repository = ModerationResultRepository(cache=cache)
+
+    await repository.forget(5)
+
+    cache.delete.assert_awaited_once_with("prediction:5")

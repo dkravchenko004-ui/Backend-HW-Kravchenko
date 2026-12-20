@@ -23,6 +23,6 @@ class ListingService:
                 if not closed:
                     raise ItemNotFoundError(f"Item {item_id} not found")
                 task_ids = await self._results.delete_for_item(connection, item_id)
+        await self._decisions.delete_decision(item_id)
         for task_id in task_ids:
             await self._results.forget(task_id)
-        self._decisions.delete_decision(item_id)

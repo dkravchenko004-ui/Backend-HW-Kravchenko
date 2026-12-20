@@ -3,6 +3,7 @@ import json
 import pytest
 
 import clients.postgres
+import settings
 from clients.postgres import get_pg_connection
 from jobs import moderation_monitor as monitor
 from repositories.moderation_results import ModerationResultRepository
@@ -15,7 +16,9 @@ def read_log(logs_dir) -> list[dict]:
 
 
 def test_db_unavailable_writes_not_ok_record(monkeypatch, logs_dir):
-    monkeypatch.setattr(clients.postgres, "DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:1/hw")
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:1/hw")
+    monkeypatch.setattr(clients.postgres, "_pool", None)
+    monkeypatch.setattr(clients.postgres, "_pool_loop", None)
 
     assert monitor.main() == 0
 

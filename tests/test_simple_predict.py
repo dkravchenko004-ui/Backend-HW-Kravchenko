@@ -63,6 +63,17 @@ def test_simple_predict_invalid_item_id_returns_400(client, params):
     assert response.status_code == 400
 
 
+class MissCache:
+    async def get(self, key: str) -> None:
+        return None
+
+    async def revision(self, key: str) -> str:
+        return "0"
+
+    async def set_if_current(self, key: str, value: str, revision: str) -> bool:
+        return True
+
+
 class FakeItemRepository(ItemRepository):
     def __init__(self, rows: dict[int, dict]) -> None:
         self._rows = rows
@@ -78,7 +89,7 @@ class FailingItemRepository(ItemRepository):
 
 def test_simple_predict_storage_error_returns_500(client):
     app.dependency_overrides[get_moderation_service] = lambda: ModerationService(
-        ModerationRepository(), FailingItemRepository()
+        ModerationRepository(MissCache()), FailingItemRepository()
     )
 
     response = client.post("/simple_predict", params={"item_id": 1})
@@ -109,7 +120,7 @@ def make_row(is_verified_seller: bool, images_qty: int) -> dict:
     ],
 )
 async def test_service_simple_predict(is_verified_seller, images_qty, expected):
-    repository = ModerationRepository()
+    repository = ModerationRepository(MissCache())
     service = ModerationService(
         repository, FakeItemRepository({10: make_row(is_verified_seller, images_qty)})
     )
@@ -120,7 +131,7 @@ async def test_service_simple_predict(is_verified_seller, images_qty, expected):
 
 @pytest.mark.anyio
 async def test_service_simple_predict_missing_item():
-    service = ModerationService(ModerationRepository(), FakeItemRepository({}))
+    service = ModerationService(ModerationRepository(MissCache()), FakeItemRepository({}))
 
     with pytest.raises(ItemNotFoundError):
         await service.simple_predict(10)
@@ -128,7 +139,7 @@ async def test_service_simple_predict_missing_item():
 
 @pytest.mark.anyio
 async def test_service_simple_predict_storage_error():
-    service = ModerationService(ModerationRepository(), FailingItemRepository())
+    service = ModerationService(ModerationRepository(MissCache()), FailingItemRepository())
 
     with pytest.raises(ModerationServiceError):
         await service.simple_predict(10)

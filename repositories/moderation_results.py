@@ -3,18 +3,12 @@ from datetime import datetime
 
 import asyncpg
 
-from clients.postgres import get_pg_connection
 from models.moderation_results import ModerationResultModel, TaskStatus
-from repositories.moderation import RepositoryError
-from repositories.prediction_cache import PredictionCache, prediction_key
+from observability.metrics import CACHE_REQUESTS
+from repositories.moderation_result_storage import DB_ERRORS, ModerationResultStorage
+from repositories.prediction_cache import CacheUnavailable, PredictionCache, prediction_key
 
-DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
-
-
-def _to_model(row: asyncpg.Record) -> ModerationResultModel:
-    data = dict(row)
-    data["status"] = TaskStatus(data["status"])
-    return ModerationResultModel(**data)
+__all__ = ["DB_ERRORS", "ModerationResultRepository"]
 
 
 def _dump(model: ModerationResultModel) -> str:
@@ -41,84 +35,56 @@ def _load(raw: str) -> ModerationResultModel:
 
 
 class ModerationResultRepository:
-    """Задачи асинхронной модерации в таблице moderation_results.
+    """Кэш поверх PostgreSQL и Redis.
 
-    Методы записи принимают соединение снаружи, чтобы работать внутри
-    транзакции вызывающего кода (вместе с outbox или processed_events).
     Чтение сначала смотрит Redis и только при промахе идёт в PostgreSQL.
+    Запись в базу делает ModerationResultStorage, Redis — PredictionCache.
     """
 
-    def __init__(self, cache: PredictionCache | None = None) -> None:
+    def __init__(
+        self,
+        cache: PredictionCache | None = None,
+        storage: ModerationResultStorage | None = None,
+    ) -> None:
         self._cache = cache if cache is not None else PredictionCache()
+        self._storage = storage if storage is not None else ModerationResultStorage()
 
     async def create_pending(
         self, connection: asyncpg.Connection, item_id: int
     ) -> ModerationResultModel:
-        query = """
-            INSERT INTO moderation_results (item_id, status)
-            VALUES ($1::INTEGER, 'pending')
-            RETURNING *
-        """
-        return _to_model(await connection.fetchrow(query, item_id))
+        return await self._storage.create_pending(connection, item_id)
 
     async def mark_completed(
         self, connection: asyncpg.Connection, task_id: int, is_violation: bool
     ) -> bool:
-        """Возвращает False, если задачи с таким id нет."""
-        query = """
-            UPDATE moderation_results
-            SET status = 'completed',
-                is_violation = $2::BOOLEAN,
-                error_message = NULL,
-                processed_at = now()
-            WHERE id = $1::INTEGER
-        """
-        status = await connection.execute(query, task_id, is_violation)
-        return status != "UPDATE 0"
+        return await self._storage.mark_completed(connection, task_id, is_violation)
 
     async def mark_failed(
         self, connection: asyncpg.Connection, task_id: int, error_message: str
     ) -> None:
-        # Завершённую задачу не перетираем: failed ставится только из pending.
-        query = """
-            UPDATE moderation_results
-            SET status = 'failed',
-                error_message = $2::TEXT,
-                processed_at = now()
-            WHERE id = $1::INTEGER AND status = 'pending'
-        """
-        await connection.execute(query, task_id, error_message)
+        await self._storage.mark_failed(connection, task_id, error_message)
 
     async def get(self, task_id: int) -> ModerationResultModel | None:
         key = prediction_key(task_id)
-        cached = await self._cache.get(key)
-        if cached is not None:
-            return _load(cached)
+        try:
+            cached = await self._cache.get(key)
+        except CacheUnavailable:
+            cached = None
+        else:
+            if cached is not None:
+                CACHE_REQUESTS.labels("hit").inc()
+                return _load(cached)
+            CACHE_REQUESTS.labels("miss").inc()
         # Версию читаем до базы. Если пока мы читали строку, ключ инвалидировали,
         # запись со старой версией в Redis не попадёт.
         revision = await self._cache.revision(key)
-        model = await self._fetch(task_id)
+        model = await self._storage.get(task_id)
         if model is not None and revision is not None:
             await self._cache.set_if_current(key, _dump(model), revision)
         return model
-
-    async def _fetch(self, task_id: int) -> ModerationResultModel | None:
-        query = "SELECT * FROM moderation_results WHERE id = $1::INTEGER"
-        try:
-            async with get_pg_connection() as connection:
-                row = await connection.fetchrow(query, task_id)
-        except DB_ERRORS as exc:
-            raise RepositoryError("Failed to get moderation result") from exc
-        return _to_model(row) if row else None
 
     async def forget(self, task_id: int) -> None:
         await self._cache.delete(prediction_key(task_id))
 
     async def delete_for_item(self, connection: asyncpg.Connection, item_id: int) -> list[int]:
-        query = """
-            DELETE FROM moderation_results
-            WHERE item_id = $1::INTEGER
-            RETURNING id
-        """
-        rows = await connection.fetch(query, item_id)
-        return [row["id"] for row in rows]
+        return await self._storage.delete_for_item(connection, item_id)

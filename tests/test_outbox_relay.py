@@ -3,9 +3,10 @@ from uuid import uuid4
 
 import pytest
 from aiokafka.errors import KafkaConnectionError
+from prometheus_client import REGISTRY
 
 from clients.postgres import get_pg_connection
-from jobs.outbox_relay import publish_batch
+from jobs.outbox_relay import publish_batch, update_outbox_metrics
 from repositories.outbox import OutboxRepository
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -50,7 +51,11 @@ async def test_relay_publishes_unpublished_and_marks_them(outbox_rows, topic):
     before = await _rows([published])
     producer = AsyncMock()
 
+    await update_outbox_metrics()
+    before_count = REGISTRY.get_sample_value("outbox_unpublished")
     sent_total = await publish_batch(producer, limit=10_000)
+    await update_outbox_metrics()
+    assert before_count - REGISTRY.get_sample_value("outbox_unpublished") == sent_total
 
     calls = _sent_to(producer, topic)
     assert sent_total >= 2
@@ -81,8 +86,12 @@ async def test_relay_kafka_failure_keeps_rows_unpublished(outbox_rows):
     producer = AsyncMock()
     producer.send_and_wait.side_effect = KafkaConnectionError("broker down")
 
+    await update_outbox_metrics()
+    before_count = REGISTRY.get_sample_value("outbox_unpublished")
     with pytest.raises(KafkaConnectionError):
         await publish_batch(producer, limit=10_000)
 
+    await update_outbox_metrics()
+    assert REGISTRY.get_sample_value("outbox_unpublished") == before_count
     rows = await _rows(pending)
     assert all(row["published_at"] is None for row in rows.values())

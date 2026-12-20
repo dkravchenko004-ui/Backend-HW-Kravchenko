@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiokafka import TopicPartition
 from aiokafka.errors import KafkaConnectionError
+from prometheus_client import REGISTRY
 
 import settings
 from jobs import moderation_worker as worker
@@ -76,7 +77,9 @@ async def test_success_completes_task(create_task, consumer, producer, predictio
     task, _, event = await create_task(is_verified=False, images_qty=0)
     msg = make_message(event)
 
+    before = REGISTRY.get_sample_value("moderation_task_e2e_seconds_count")
     await process_message(consumer, producer, msg)
+    assert REGISTRY.get_sample_value("moderation_task_e2e_seconds_count") - before == 1
 
     stored = await fetch_task(task.id)
     assert stored["status"] == "completed"
@@ -117,7 +120,9 @@ async def test_temporary_error_twice_then_success(create_task, consumer, produce
     ]
     msg = make_message(event)
 
+    retries_before = REGISTRY.get_sample_value("moderation_retries_total") or 0
     await process_message(consumer, producer, msg)
+    assert (REGISTRY.get_sample_value("moderation_retries_total") or 0) - retries_before == 2
 
     assert prediction.await_count == 3
     assert len(sleep_calls) == 2
@@ -165,7 +170,9 @@ async def test_retries_exhausted_go_to_dlq(create_task, consumer, producer, pred
     prediction.side_effect = TemporaryModerationError("model timeout")
     msg = make_message(event)
 
+    dlq_before = REGISTRY.get_sample_value("moderation_dlq_total") or 0
     await process_message(consumer, producer, msg)
+    assert (REGISTRY.get_sample_value("moderation_dlq_total") or 0) - dlq_before == 1
 
     assert prediction.await_count == MAX_ATTEMPTS
     assert len(sleep_calls) == MAX_ATTEMPTS - 1
@@ -231,3 +238,14 @@ async def test_dlq_unavailable_does_not_commit(consumer, producer, sleep_calls):
         await process_message(consumer, producer, msg)
 
     consumer.commit.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_worker_converts_model_timeout_to_temporary_error(listing, monkeypatch):
+    async def slow():
+        await real_sleep(0.1)
+
+    monkeypatch.setattr("services.moderation.pause_for_model", slow)
+    monkeypatch.setattr(settings, "MODEL_TIMEOUT_S", 0.01)
+    with pytest.raises(TemporaryModerationError, match="Model timeout"):
+        await worker.run_prediction(listing)

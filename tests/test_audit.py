@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -26,8 +27,11 @@ class FakeItemRepository(ItemRepository):
 
 @pytest.fixture
 def fake_items_service():
+    cache = AsyncMock()
+    cache.get.return_value = None
+    cache.revision.return_value = "0"
     app.dependency_overrides[get_moderation_service] = lambda: ModerationService(
-        ModerationRepository(), FakeItemRepository()
+        ModerationRepository(cache), FakeItemRepository()
     )
 
 

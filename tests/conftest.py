@@ -22,6 +22,7 @@ def instant_model(monkeypatch):
     async def instant() -> None:
         return None
 
+    monkeypatch.setattr(settings, "MODEL_FAILURE_RATE", 0)
     monkeypatch.setattr("services.moderation.pause_for_model", instant)
 
 

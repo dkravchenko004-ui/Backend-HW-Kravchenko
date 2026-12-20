@@ -2,7 +2,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query
 
-import services.moderation as moderation_rules
 from dependencies import get_async_moderation_service, get_listing_service, get_moderation_service
 from schemas.predict import (
     AsyncPredictRequest,
@@ -13,7 +12,16 @@ from schemas.predict import (
 from services.async_moderation import AsyncModerationService, TaskNotFoundError
 from services.listings import ListingService
 from services.audit import write_prediction_audit
-from services.moderation import ItemClosedError, ItemNotFoundError, ModerationService, ModerationServiceError
+from services.moderation import (
+    ItemClosedError,
+    ItemNotFoundError,
+    ModelBusyError,
+    ModelError,
+    ModelTimeoutError,
+    ModerationService,
+    ModerationServiceError,
+    predict_sync,
+)
 
 router = APIRouter(tags=["predict"])
 
@@ -28,9 +36,22 @@ async def predict(
     background_tasks: BackgroundTasks,
     service: ModerationService = Depends(get_moderation_service),
 ) -> bool:
-    await moderation_rules.pause_for_model()
     try:
-        result = service.predict(listing)
+        predicted = await predict_sync(listing)
+        result = service.predict(listing, predicted)
+    except ModelBusyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Model is busy. Retry later or use /async_predict.",
+            headers={"Retry-After": "1"},
+        ) from exc
+    except ModelTimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Model timed out. Use /async_predict to get the result later.",
+        ) from exc
+    except ModelError as exc:
+        raise HTTPException(status_code=500, detail="Model failed") from exc
     except ModerationServiceError as exc:
         raise HTTPException(status_code=500, detail="Internal moderation error") from exc
     background_tasks.add_task(write_prediction_audit, listing.item_id, result, "/predict")
@@ -47,11 +68,25 @@ async def simple_predict(
     background_tasks: BackgroundTasks,
     service: ModerationService = Depends(get_moderation_service),
 ) -> bool:
-    await moderation_rules.pause_for_model()
     try:
         result = await service.simple_predict(item_id)
+    except ItemClosedError as exc:
+        raise HTTPException(status_code=409, detail="Item is closed") from exc
     except ItemNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Item not found") from exc
+    except ModelBusyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Model is busy. Retry later or use /async_predict.",
+            headers={"Retry-After": "1"},
+        ) from exc
+    except ModelTimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Model timed out. Use /async_predict to get the result later.",
+        ) from exc
+    except ModelError as exc:
+        raise HTTPException(status_code=500, detail="Model failed") from exc
     except ModerationServiceError as exc:
         raise HTTPException(status_code=500, detail="Internal moderation error") from exc
     background_tasks.add_task(write_prediction_audit, item_id, result, "/simple_predict")
