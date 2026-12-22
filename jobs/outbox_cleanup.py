@@ -6,9 +6,11 @@
 """
 
 import asyncio
+import json
 import sys
 
 from clients.postgres import get_pg_connection
+from observability.trace import job_record
 
 LOCK_ID = 4_000_001
 
@@ -30,17 +32,26 @@ async def cleanup(connection) -> tuple[str, str]:
     return outbox_status, events_status
 
 
-async def main() -> int:
+async def run_cleanup() -> dict:
     async with get_pg_connection() as connection:
         locked = await connection.fetchval("SELECT pg_try_advisory_lock($1::bigint)", LOCK_ID)
         if not locked:
-            print("outbox_cleanup: замок занят, выходим", file=sys.stderr)
-            return 0
+            return {"status": "skipped", "reason": "lock_busy"}
         try:
             outbox_status, events_status = await cleanup(connection)
         finally:
             await connection.execute("SELECT pg_advisory_unlock($1::bigint)", LOCK_ID)
-    print(f"outbox_cleanup: {outbox_status}, processed_events {events_status}")
+    return {"status": "completed", "outbox": outbox_status, "processed_events": events_status}
+
+
+async def main() -> int:
+    try:
+        result = await run_cleanup()
+    except Exception as exc:
+        record = job_record("outbox_cleanup", status="failed", error=f"{type(exc).__name__}: {exc}")
+        print(json.dumps(record, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps(job_record("outbox_cleanup", **result), ensure_ascii=False))
     return 0
 
 

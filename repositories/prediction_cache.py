@@ -1,4 +1,5 @@
 import logging
+from time import monotonic
 
 from redis.exceptions import RedisError
 
@@ -25,6 +26,10 @@ class PredictionCache:
     # Дольше жизни значения: пока версия на месте, опоздавшая запись со старым номером не проходит.
     REVISION_TTL_SECONDS = 24 * 60 * 60
 
+    # /close и чтение результата используют разные экземпляры кэша одного API.
+    # Храним только неудачные удаления до повтора или истечения TTL значения.
+    _pending_deletes: dict[str, float] = {}
+
     def __init__(self, client=None) -> None:
         self._client = client
 
@@ -34,6 +39,11 @@ class PredictionCache:
         return get_redis()
 
     async def get(self, key: str) -> str | None:
+        if key in self._pending_deletes:
+            await self.delete(key)
+            if key in self._pending_deletes:
+                raise CacheUnavailable
+            return None
         try:
             return await self._redis().get(key)
         except (RedisError, OSError, ConnectionError) as exc:
@@ -50,6 +60,8 @@ class PredictionCache:
 
     async def revision(self, key: str) -> str | None:
         """Номер версии до чтения базы. None — Redis недоступен, кэш не заполняем."""
+        if key in self._pending_deletes:
+            return None
         try:
             value = await self._redis().get(_revision_key(key))
         except (RedisError, OSError, ConnectionError) as exc:
@@ -60,6 +72,8 @@ class PredictionCache:
 
     async def set_if_current(self, key: str, value: str, revision: str, ttl: int = TTL_SECONDS) -> bool:
         """Пишет значение, только если с момента `revision` ключ не инвалидировали."""
+        if key in self._pending_deletes:
+            return False
         try:
             wrote = await self._redis().eval(
                 _SET_IF_CURRENT,
@@ -77,7 +91,14 @@ class PredictionCache:
         return bool(wrote)
 
     async def delete(self, key: str) -> None:
-        # Сначала новая версия, затем удаление значения: запись со старой версией уже не попадёт в кэш.
+        pending = self._pending_deletes
+        now = monotonic()
+        # Словарь упорядочен по времени первого сбоя. Повторы не продлевают TTL.
+        while pending:
+            oldest = next(iter(pending))
+            if pending[oldest] > now:
+                break
+            del pending[oldest]
         try:
             await self._redis().eval(
                 _INVALIDATE,
@@ -87,8 +108,11 @@ class PredictionCache:
                 str(self.REVISION_TTL_SECONDS),
             )
         except (RedisError, OSError, ConnectionError) as exc:
+            pending.setdefault(key, now + self.TTL_SECONDS)
             logger.warning("Redis недоступен при удалении %s: %r", key, exc)
             CACHE_REQUESTS.labels("error").inc()
+        else:
+            pending.pop(key, None)
 
 
 def _revision_key(key: str) -> str:

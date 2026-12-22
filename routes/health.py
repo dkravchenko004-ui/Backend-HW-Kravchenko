@@ -1,10 +1,7 @@
-import asyncio
-
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from clients.postgres import get_pg_connection
-from clients.redis import get_redis
+from services.health import postgres_ready, redis_ready
 
 router = APIRouter(tags=["health"])
 
@@ -16,8 +13,8 @@ async def live() -> dict:
 
 @router.get("/health/ready")
 async def ready() -> JSONResponse:
-    postgres_ok = await _postgres_ready()
-    redis_ok = await _redis_ready()
+    postgres_ok = await postgres_ready()
+    redis_ok = await redis_ready()
     if not postgres_ok:
         return JSONResponse(
             status_code=503,
@@ -29,20 +26,3 @@ async def ready() -> JSONResponse:
             content={"status": "degraded", "postgres": "ok", "redis": "unavailable"},
         )
     return JSONResponse(status_code=200, content={"status": "ok", "postgres": "ok", "redis": "ok"})
-
-
-async def _postgres_ready() -> bool:
-    try:
-        async with get_pg_connection(timeout=1) as connection:
-            await asyncio.wait_for(connection.fetchval("SELECT 1"), timeout=1)
-    except Exception:
-        return False
-    return True
-
-
-async def _redis_ready() -> bool:
-    try:
-        await asyncio.wait_for(get_redis().ping(), timeout=0.3)
-    except Exception:
-        return False
-    return True

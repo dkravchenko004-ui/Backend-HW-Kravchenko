@@ -23,6 +23,16 @@ def set_trace_id(trace_id: str):
     return trace_id_var.set(trace_id)
 
 
+def job_record(job: str, **fields) -> dict:
+    """У каждого запуска cron своя запись, даже если задача пропущена из-за блокировки."""
+    return {
+        "time": datetime.now(timezone.utc).isoformat(),
+        "logger": job,
+        "trace_id": new_trace_id(),
+        **fields,
+    }
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload = {

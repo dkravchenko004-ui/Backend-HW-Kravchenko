@@ -21,7 +21,7 @@ class ItemRepository:
         images_qty: int,
     ) -> ItemModel:
         query = """
-            INSERT INTO items (seller_id, name, description, category, images_qty)
+            INSERT INTO advertisements (seller_id, name, description, category, images_qty)
             VALUES ($1::INTEGER, $2::TEXT, $3::TEXT, $4::INTEGER, $5::INTEGER)
             RETURNING *
         """
@@ -58,7 +58,7 @@ class ItemRepository:
                 i.category,
                 i.images_qty,
                 i.is_closed
-            FROM items AS i
+            FROM advertisements AS i
             JOIN users AS u ON u.id = i.seller_id
             WHERE i.id = $1::INTEGER{locking}
         """
@@ -74,7 +74,7 @@ class ItemRepository:
 
     async def mark_closed(self, connection: asyncpg.Connection, item_id: int) -> bool:
         query = """
-            UPDATE items
+            UPDATE advertisements
             SET is_closed = TRUE
             WHERE id = $1::INTEGER
             RETURNING id

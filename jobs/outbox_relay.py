@@ -11,6 +11,7 @@ from observability.trace import set_trace_id, setup_json_logging, trace_id_var
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 
+import settings
 from clients.kafka import get_kafka_producer
 from clients.postgres import PoolAcquireTimeout, get_pg_connection
 from observability.metrics import OUTBOX_OLDEST_AGE, OUTBOX_UNPUBLISHED
@@ -70,7 +71,7 @@ async def run_relay() -> None:
     """Бесконечный цикл. При недоступной Kafka или БД не падает: пишет в лог и пробует снова."""
     from prometheus_client import start_http_server
 
-    start_http_server(8002)
+    start_http_server(settings.RELAY_METRICS_PORT)
     async with asyncio.TaskGroup() as group:
         group.create_task(_monitor_outbox())
         group.create_task(_publish_forever())

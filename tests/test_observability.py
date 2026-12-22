@@ -56,7 +56,7 @@ def test_handler_exception_counts_as_500_and_releases_in_flight(client, listing,
     async def boom(listing):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("routers.predict.predict_sync", boom)
+    monkeypatch.setattr("routes.predict.predict_sync", boom)
     before_errors = sample(
         "http_requests_total",
         {"method": "POST", "path": "/predict", "status": "500"},
@@ -149,8 +149,8 @@ def test_health_ready(client, monkeypatch, postgres_down, redis_down, status_cod
     async def redis() -> bool:
         return not redis_down
 
-    monkeypatch.setattr("routers.health._postgres_ready", postgres)
-    monkeypatch.setattr("routers.health._redis_ready", redis)
+    monkeypatch.setattr("routes.health.postgres_ready", postgres)
+    monkeypatch.setattr("routes.health.redis_ready", redis)
     response = client.get("/health/ready")
     assert response.status_code == status_code
     assert response.json()["status"] == body_status

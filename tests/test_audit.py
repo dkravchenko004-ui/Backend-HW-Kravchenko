@@ -60,6 +60,8 @@ def test_predict_writes_audit_record(client, listing, logs_dir):
     assert record["item_id"] == listing["item_id"]
     assert record["is_violation"] is False
     assert record["endpoint"] == "/predict"
+    assert record["trace_id"] == response.headers["X-Request-ID"]
+    assert record["trace_id"]
 
 
 def test_audit_appends_one_line_per_request(client, listing, logs_dir):

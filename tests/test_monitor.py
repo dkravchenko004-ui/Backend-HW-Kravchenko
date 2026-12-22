@@ -6,6 +6,7 @@ import clients.postgres
 import settings
 from clients.postgres import get_pg_connection
 from jobs import moderation_monitor as monitor
+from jobs import outbox_cleanup
 from repositories.moderation_results import ModerationResultRepository
 from repositories.outbox import OutboxRepository
 
@@ -23,12 +24,14 @@ def test_db_unavailable_writes_not_ok_record(monkeypatch, logs_dir):
     assert monitor.main() == 0
 
     [record] = read_log(logs_dir)
+    assert record["logger"] == "moderation_monitor"
+    assert record["trace_id"]
     assert record["ok"] is False
     assert record["error"]
     assert "checked_at" in record
 
 
-def test_second_instance_exits_immediately(logs_dir, monkeypatch):
+def test_second_instance_exits_immediately(logs_dir, monkeypatch, capsys):
     called = []
     monkeypatch.setattr(monitor, "build_record", lambda: called.append(1) or {})
 
@@ -36,8 +39,24 @@ def test_second_instance_exits_immediately(logs_dir, monkeypatch):
         assert acquired
         assert monitor.main() == 0
 
+    record = json.loads(capsys.readouterr().err)
+    assert record["trace_id"] and record["reason"] == "lock_busy"
     assert called == []
     assert not (logs_dir / "moderation_monitor.log").exists()
+
+
+@pytest.mark.anyio
+async def test_cleanup_error_has_own_trace_per_run(monkeypatch, capsys):
+    async def unavailable():
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(outbox_cleanup, "run_cleanup", unavailable)
+    assert await outbox_cleanup.main() == 1
+    assert await outbox_cleanup.main() == 1
+    first, second = map(json.loads, capsys.readouterr().err.splitlines())
+    assert first["status"] == "failed"
+    assert "ConnectionError" in first["error"]
+    assert first["trace_id"] and first["trace_id"] != second["trace_id"]
 
 
 def test_lock_is_released_after_run(logs_dir):
@@ -97,5 +116,6 @@ def test_main_writes_ok_record(db_available, logs_dir):
     assert monitor.main() == 0
 
     [record] = read_log(logs_dir)
+    assert record["trace_id"]
     assert record["ok"] is True
     assert isinstance(record["alert"], bool)

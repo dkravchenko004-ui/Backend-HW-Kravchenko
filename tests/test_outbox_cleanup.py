@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from uuid import uuid4
 
@@ -46,7 +47,7 @@ async def _processed_exists(event_id) -> bool:
         ) == 1
 
 
-async def test_cleanup_deletes_only_old_rows(db_cleanup):
+async def test_cleanup_deletes_only_old_rows(db_cleanup, capsys):
     topic = f"test.cleanup.{uuid4().hex[:8]}"
     old_published = await _insert(topic, published_age=timedelta(days=2), processed_age=timedelta(days=8))
     fresh_published = await _insert(topic, published_age=timedelta(hours=1), processed_age=timedelta(days=1))
@@ -55,6 +56,9 @@ async def test_cleanup_deletes_only_old_rows(db_cleanup):
 
     assert await outbox_cleanup.main() == 0
 
+    record = json.loads(capsys.readouterr().out)
+    assert record["logger"] == "outbox_cleanup"
+    assert record["trace_id"] and record["status"] == "completed"
     assert not await _outbox_exists(old_published)
     assert not await _processed_exists(old_published)
     assert await _outbox_exists(fresh_published)
@@ -62,7 +66,7 @@ async def test_cleanup_deletes_only_old_rows(db_cleanup):
     assert await _outbox_exists(unpublished)
 
 
-async def test_second_run_exits_when_lock_is_held(db_cleanup):
+async def test_second_run_exits_when_lock_is_held(db_cleanup, capsys):
     topic = f"test.cleanup.{uuid4().hex[:8]}"
     old_published = await _insert(topic, published_age=timedelta(days=2), processed_age=None)
     db_cleanup.event_ids.append(old_published)
@@ -73,6 +77,8 @@ async def test_second_run_exits_when_lock_is_held(db_cleanup):
         )
         try:
             assert await outbox_cleanup.main() == 0
+            record = json.loads(capsys.readouterr().out)
+            assert record["reason"] == "lock_busy" and record["trace_id"]
             assert await _outbox_exists(old_published)
         finally:
             await connection.execute("SELECT pg_advisory_unlock($1::bigint)", outbox_cleanup.LOCK_ID)

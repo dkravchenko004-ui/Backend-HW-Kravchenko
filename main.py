@@ -7,15 +7,13 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from clients.postgres import PoolAcquireTimeout
 from observability.middleware import MetricsMiddleware
 from observability.trace_middleware import TraceMiddleware
-from routers.health import router as health_router
-from routers.predict import router as predict_router
-from routers.users import router as user_router
+from routes.health import router as health_router
+from routes.predict import router as predict_router
 
 app = FastAPI(title="Moderation API")
 app.add_middleware(MetricsMiddleware)
 app.add_middleware(TraceMiddleware)
 
-app.include_router(user_router)
 app.include_router(predict_router)
 app.include_router(health_router)
 

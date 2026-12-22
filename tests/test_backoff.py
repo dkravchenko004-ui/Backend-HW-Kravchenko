@@ -2,7 +2,7 @@ import random
 
 import pytest
 
-from jobs.moderation_worker import BACKOFF_BASE_S, BACKOFF_JITTER_S, BACKOFF_MAX_S, backoff_delay
+from workers.moderation_worker import BACKOFF_BASE_S, BACKOFF_JITTER_S, BACKOFF_MAX_S, backoff_delay
 
 ATTEMPTS = list(range(0, 12))
 

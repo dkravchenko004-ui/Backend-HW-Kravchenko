@@ -77,7 +77,7 @@ def anyio_backend() -> str:
 
 async def _ping_db() -> None:
     async with get_pg_connection() as connection:
-        await connection.fetchval("SELECT 1 FROM items LIMIT 1")
+        await connection.fetchval("SELECT 1 FROM advertisements LIMIT 1")
 
 
 @pytest.fixture(scope="session")
@@ -87,7 +87,7 @@ def db_available() -> None:
     except Exception as exc:
         pytest.skip(
             "PostgreSQL недоступен: docker compose up -d --wait postgres "
-            f"&& pgmigrate -d db -t latest migrate ({exc!r})"
+            f"&& pgmigrate -d . -t latest migrate ({exc!r})"
         )
 
 

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import settings
+from observability.trace import get_trace_id
 
 logger = logging.getLogger("audit")
 
@@ -22,6 +23,7 @@ def write_prediction_audit(item_id: int, is_violation: bool, endpoint: str) -> N
         "item_id": item_id,
         "is_violation": is_violation,
         "endpoint": endpoint,
+        "trace_id": get_trace_id(),
     }
     try:
         path = audit_log_path()

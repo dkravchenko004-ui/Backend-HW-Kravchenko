@@ -5,8 +5,8 @@
 # Cron запускает команду с минимальным PATH и из домашней папки,
 # поэтому указываем полный путь к проекту и к python из .venv.
 # Метрики пишутся в logs/moderation_monitor.log, stdout/stderr — в logs/cron.log.
-*/5 * * * * cd /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko && /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/.venv/bin/python -m jobs.moderation_monitor >> /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/logs/cron.log 2>&1
+*/5 * * * * cd /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko && mkdir -p logs && /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/.venv/bin/python -m jobs.moderation_monitor >> /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/logs/cron.log 2>&1
 
 # Чистка outbox раз в сутки: опубликованные строки старше 1 дня и processed_events старше 7 дней.
 # Второй экземпляр сразу выходит, если pg_try_advisory_lock уже занят.
-15 3 * * * cd /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko && /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/.venv/bin/python -m jobs.outbox_cleanup >> /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/logs/cron.log 2>&1
+15 3 * * * cd /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko && mkdir -p logs && /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/.venv/bin/python -m jobs.outbox_cleanup >> /ABSOLUTE/PATH/TO/Backend-HW-Kravchenko/logs/cron.log 2>&1

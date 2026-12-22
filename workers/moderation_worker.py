@@ -1,6 +1,6 @@
 """Воркер модерации: читает moderation.requests, делает предсказание и сохраняет результат.
 
-Запуск из корня проекта: python -m jobs.moderation_worker
+Запуск из корня проекта: python -m workers.moderation_worker
 
 Гарантии:
 - at-least-once: автокоммит выключен, offset коммитится только после того,
@@ -23,7 +23,6 @@ from uuid import UUID
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, ConsumerRecord, TopicPartition
 from aiokafka.errors import KafkaError
 
-import services.moderation as moderation_rules
 import settings
 from observability.trace import set_trace_id, setup_json_logging, trace_id_var
 from observability.metrics import (
@@ -121,7 +120,7 @@ def extract_task_id(raw: bytes | None) -> int | None:
 
 
 async def run_prediction(item: dict[str, Any]) -> bool:
-    """Предсказание. Сейчас это то же правило, что у /simple_predict; здесь появится ML-модель."""
+    """Превращает сбои модели во временные ошибки обработки сообщения."""
     try:
         return await predict_with_timeout(PredictRequest(**item))
     except ModelTimeoutError as exc:

@@ -2,6 +2,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from aiokafka import TopicPartition
@@ -9,8 +10,9 @@ from aiokafka.errors import KafkaConnectionError
 from prometheus_client import REGISTRY
 
 import settings
-from jobs import moderation_worker as worker
-from jobs.moderation_worker import MAX_ATTEMPTS, TemporaryModerationError, process_message
+from observability.trace import get_trace_id
+from workers import moderation_worker as worker
+from workers.moderation_worker import MAX_ATTEMPTS, TemporaryModerationError, process_message
 from repositories.users import UserRepository
 from tests.db_helpers import fetch_task
 
@@ -69,6 +71,74 @@ def dlq_body(producer: AsyncMock) -> dict:
     call = producer.send_and_wait.await_args
     assert call.args[0] == settings.MODERATION_DLQ_TOPIC
     return {"key": call.kwargs["key"], **call.kwargs["value"]}
+
+
+@pytest.fixture
+def moderation_message():
+    payload = {"event_id": str(uuid4()), "task_id": 7, "item_id": 42}
+    return make_message({"payload": payload, "key": "42"})
+
+
+@pytest.mark.anyio
+async def test_worker_uses_trace_header_only_for_current_message(
+    monkeypatch, moderation_message, consumer, producer
+):
+    moderation_message.headers = [("trace_id", b"trace-worker-1")]
+    previous = get_trace_id()
+    observed = []
+
+    async def handle(event):
+        observed.append(get_trace_id())
+        return True
+
+    monkeypatch.setattr(worker, "handle_event", handle)
+    await process_message(consumer, producer, moderation_message)
+
+    assert observed == ["trace-worker-1"]
+    assert get_trace_id() == previous
+
+
+@pytest.mark.anyio
+async def test_worker_retries_until_success(
+    monkeypatch, moderation_message, consumer, producer, sleep_calls
+):
+    handle = AsyncMock(side_effect=[
+        TemporaryModerationError("timeout"),
+        TemporaryModerationError("timeout"),
+        True,
+    ])
+    monkeypatch.setattr(worker, "handle_event", handle)
+    before = REGISTRY.get_sample_value("moderation_retries_total") or 0
+
+    await process_message(consumer, producer, moderation_message)
+
+    assert handle.await_count == 3
+    assert len(sleep_calls) == 2
+    assert REGISTRY.get_sample_value("moderation_retries_total") - before == 2
+    producer.send_and_wait.assert_not_awaited()
+    assert_committed(consumer, moderation_message)
+
+
+@pytest.mark.anyio
+async def test_worker_sends_to_dlq_after_last_attempt(
+    monkeypatch, moderation_message, consumer, producer, sleep_calls
+):
+    handle = AsyncMock(side_effect=TemporaryModerationError("timeout"))
+    failed = AsyncMock()
+    monkeypatch.setattr(worker, "handle_event", handle)
+    monkeypatch.setattr(worker, "mark_task_failed", failed)
+    before = REGISTRY.get_sample_value("moderation_dlq_total") or 0
+
+    await process_message(consumer, producer, moderation_message)
+
+    assert handle.await_count == MAX_ATTEMPTS
+    assert len(sleep_calls) == MAX_ATTEMPTS - 1
+    assert REGISTRY.get_sample_value("moderation_dlq_total") - before == 1
+    body = dlq_body(producer)
+    assert body["attempts"] == MAX_ATTEMPTS
+    assert body["original"] == json.loads(moderation_message.value)
+    failed.assert_awaited_once_with(7, "TemporaryModerationError: timeout")
+    assert_committed(consumer, moderation_message)
 
 
 @pytest.mark.integration

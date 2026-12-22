@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from jobs.moderation_worker import consume_until_stop
+from workers.moderation_worker import consume_until_stop
 
 
 class FakeConsumer:
@@ -30,7 +30,7 @@ async def test_stop_while_idle_does_not_read_further(monkeypatch):
     async def process(consumer, producer, msg):
         processed.append(msg.offset)
 
-    monkeypatch.setattr("jobs.moderation_worker.process_message", process)
+    monkeypatch.setattr("workers.moderation_worker.process_message", process)
     stop_event = asyncio.Event()
     task = asyncio.create_task(consume_until_stop(consumer, AsyncMock(), stop_event))
     await asyncio.sleep(0.05)
@@ -54,7 +54,7 @@ async def test_stop_finishes_current_message_then_exits(monkeypatch):
             started.set()
             await release.wait()
 
-    monkeypatch.setattr("jobs.moderation_worker.process_message", process)
+    monkeypatch.setattr("workers.moderation_worker.process_message", process)
 
     task = asyncio.create_task(consume_until_stop(consumer, AsyncMock(), stop_event))
     await started.wait()

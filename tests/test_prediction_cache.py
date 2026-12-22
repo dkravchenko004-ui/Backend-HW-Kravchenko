@@ -109,3 +109,22 @@ async def test_repository_forget_invalidates_cached_result():
     await repository.forget(5)
 
     cache.delete.assert_awaited_once_with("prediction:5")
+
+
+@pytest.mark.anyio
+async def test_failed_delete_blocks_stale_write_and_retries_before_read(monkeypatch):
+    monkeypatch.setattr(PredictionCache, "_pending_deletes", {})
+    client = AsyncMock()
+    client.eval.side_effect = [ConnectionError("offline"), 1]
+    key = prediction_key(9)
+    await PredictionCache(client).delete(key)
+
+    reader = PredictionCache(client)
+    assert await reader.revision(key) is None
+    assert not await reader.set_if_current(key, "old", "0")
+    assert await reader.get(key) is None
+    assert client.eval.await_count == 2
+    client.get.assert_not_awaited()
+
+    client.get.return_value = "fresh"
+    assert await reader.get(key) == "fresh"

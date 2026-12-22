@@ -16,6 +16,7 @@ from typing import IO, Any
 
 import settings
 from clients.postgres import get_pg_connection
+from observability.trace import job_record
 
 try:
     import fcntl
@@ -127,9 +128,10 @@ def write_record(record: dict[str, Any]) -> None:
 def main() -> int:
     with single_instance(lock_file()) as acquired:
         if not acquired:
-            print("moderation_monitor уже запущен, выходим", file=sys.stderr)
+            record = job_record("moderation_monitor", status="skipped", reason="lock_busy")
+            print(json.dumps(record), file=sys.stderr)
             return 0
-        record = build_record()
+        record = job_record("moderation_monitor", **build_record())
         write_record(record)
         print(json.dumps(record, ensure_ascii=False))
         return 0

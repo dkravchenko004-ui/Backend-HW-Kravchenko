@@ -25,7 +25,10 @@ async def outbox_rows(db_cleanup, topic):
     """Две неотправленные строки и одна уже отправленная."""
     async with get_pg_connection() as connection:
         pending = [
-            await outbox.insert(connection, topic, key=str(key), payload={"task_id": -key, "item_id": key})
+            await outbox.insert(
+                connection, topic, key=str(key), payload={"task_id": -key, "item_id": key},
+                trace_id=f"relay-{key}",
+            )
             for key in (101, 102)
         ]
         published = await outbox.insert(connection, topic, key="103", payload={"task_id": -103, "item_id": 103})
@@ -62,6 +65,10 @@ async def test_relay_publishes_unpublished_and_marks_them(outbox_rows, topic):
     assert [(call.kwargs["key"], call.kwargs["value"]["item_id"]) for call in calls] == [
         ("101", 101),
         ("102", 102),
+    ]
+    assert [call.kwargs["headers"] for call in calls] == [
+        [("trace_id", b"relay-101")],
+        [("trace_id", b"relay-102")],
     ]
     assert {call.kwargs["value"]["event_id"] for call in calls} == {str(e) for e in pending}
 
